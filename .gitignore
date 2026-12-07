@@ -1,0 +1,14 @@
+# 本机安装记录：每台机器不同，勿提交
+asar-patch.json
+asar-patch.json.dryrun
+
+# 备份与临时文件
+*.bak
+*.devhud-tmp
+*.out
+
+node_modules/
+.DS_Store
+
+__pycache__/
+*.pyc
