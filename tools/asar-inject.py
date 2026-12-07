@@ -1,23 +1,18 @@
 #!/usr/bin/env python3
-"""zcode-devhud 的 asar 注入工具 —— 不重打包，只动一个条目。
+"""向 ZCode 的 app.asar 注入或还原 zcode-devhud。
 
-原理：把插入了一行 <script> 的 out/renderer/index.html 追加到 app.asar 尾部，
-再把头部 JSON 里该条目的 size / offset / hash 三个值改成新值（新旧位数相同，头部字节长度不变）。
-其余条目的偏移、尺寸、unpacked 标记全部原样保留，原生模块目录完全不动。
-
-卸载是精确逆操作：头部三个值改回去、截掉尾部追加的字节，文件即逐字节回到厂商原包
-（macOS 可用 /Applications/ZCode.app/Contents/_CodeSignature/CodeResources 里的 SHA-1 封印核验）。
+做法：修改 out/renderer/index.html 后追加到 app.asar 尾部，原位更新头部该条目的
+size / offset / hash（需保持字节长度不变），卸载时改回头部并截断尾部。
 
 用法：
   asar-inject.py status               查看当前状态
   asar-inject.py install              注入到 ZCode 的 app.asar
   asar-inject.py uninstall            还原
-  asar-inject.py selftest             在临时副本上完整演练 安装→校验→卸载→封印比对
-  （以上命令均可加 --asar 指定副本路径做演练，演练使用独立的安装记录文件）
+  asar-inject.py selftest             在临时副本上演练安装与卸载流程
 
-常用参数：
-  --asar PATH   指定要改的 app.asar（默认按平台自动探测）
-  --hud PATH    指定 hud.js 的绝对路径（默认 ~/.zcode/devhud/hud.js）
+参数：
+  --asar PATH   指定目标 app.asar（使用独立记录文件，适合副本演练）
+  --hud PATH    指定 hud.js 的绝对路径（默认 $ZCODE_DEVHUD_HOME/hud.js）
 """
 import argparse
 import copy
@@ -34,13 +29,12 @@ import time
 import urllib.parse
 
 INNER = ("out", "renderer", "index.html")
-DEST = os.path.expanduser("~/.zcode/devhud")          # hud.js 的固定安装位置（各机器一致，路径不再写死）
-SIDE = os.path.join(DEST, "asar-patch.json")          # 本机安装记录
+DEST = os.path.expanduser(os.environ.get("ZCODE_DEVHUD_HOME") or "~/.zcode/devhud")
+SIDE = os.path.join(DEST, "asar-patch.json")
 SIDE_DRYRUN = SIDE + ".dryrun"
 
-# 注入标记：新版本带 data 属性；旧版本（0.3.8 及以前）只有路径，识别出来但要求先卸载再装
 MARKER = b"data-zcode-devhud"
-LEGACY = b"devhud/hud.js"
+LEGACY = b"devhud/hud.js"  # 兼容未带 data 属性的旧版注入，避免重复注入并允许卸载
 
 
 # ---------------------------------------------------------------- 路径探测
@@ -89,9 +83,12 @@ def seal_sha1(asar):
     p = seal_path(asar)
     if not p:
         return None
-    cr = plistlib.load(open(p, "rb"))["files"]
+    with open(p, "rb") as f:
+        cr = plistlib.load(f)["files"]
     rec = cr.get("Resources/app.asar")
-    return rec.hex() if rec else None
+    if isinstance(rec, dict):
+        rec = rec.get("hash")
+    return rec.hex() if isinstance(rec, (bytes, bytearray)) else None
 
 
 def file_url(path):
@@ -101,7 +98,7 @@ def file_url(path):
     return "file://" + urllib.parse.quote(p, safe="/:")
 
 
-def make_tag(hud_path, asar):
+def make_tag(hud_path):
     return '    <script defer src="%s" data-zcode-devhud="1"></script>\n' % file_url(hud_path)
 
 
@@ -231,7 +228,7 @@ def cmd_install(asar, side_path, hud):
     if LEGACY in html:
         raise SystemExit("ABORT: 检测到旧版注入（没有 data 标记）。\n"
                          "请先执行 uninstall 还原，再执行 install。")
-    tag = make_tag(hud, asar).encode()
+    tag = make_tag(hud).encode()
     m = re.search(rb"<head>\r?\n", html)
     if not m or html.count(b"<head>") != 1:
         raise SystemExit("ABORT: index.html 结构与预期不符（也许 ZCode 版本变了），未做任何修改")
@@ -306,32 +303,37 @@ def cmd_uninstall(asar, side_path, _hud):
 
 def cmd_selftest(asar_arg, _side, hud):
     asar = find_asar(asar_arg)
+    raw, base = read_header(asar)
+    html = read_inner(asar, entry(json.loads(raw)), base)
+    if MARKER in html or LEGACY in html:
+        raise SystemExit("ABORT: 当前 app.asar 已处于注入状态，请先卸载或用 --asar 指定未注入副本再执行 selftest")
     d = tempfile.mkdtemp(prefix="devhud-selftest-")
-    work = os.path.join(d, "app.asar")
-    side = os.path.join(d, "side.json")
-    shutil.copyfile(asar, work)
-    seal = seal_sha1(asar)
-    rc = 0
-    print("① 复制当前 app.asar 到临时目录…")
-    if seal:
-        print("   初始 SHA-1 与封印比对：", "一致" if file_sha1(work) == seal else "不一致")
-    print("② 在副本上注入…")
-    cmd_install(work, side, hud)
-    raw, base = read_header(work)
-    ent = entry(json.loads(raw))
-    print("   注入后标记存在：", MARKER in read_inner(work, ent, base))
-    print("③ 重复注入应被识别为已注入…")
-    cmd_install(work, side, hud)
-    print("④ 在副本上卸载…")
-    cmd_uninstall(work, side, hud)
-    ok = (file_sha1(work) == seal) if seal else True
-    if seal:
-        print("⑤ 卸载后 SHA-1 与封印比对：", "一致（逐字节回到厂商原包）" if ok else "不一致")
-    print("⑥ 未注入状态下再卸载…")
-    cmd_uninstall(work, side, hud)
-    shutil.rmtree(d, ignore_errors=True)
-    print("演练结论：", "通过" if ok else "失败")
-    return 0 if ok else 1
+    try:
+        work = os.path.join(d, "app.asar")
+        side = os.path.join(d, "side.json")
+        shutil.copyfile(asar, work)
+        seal = seal_sha1(asar)
+        print("① 复制当前 app.asar 到临时目录…")
+        if seal:
+            print("   初始 SHA-1 与封印比对：", "一致" if file_sha1(work) == seal else "不一致")
+        print("② 在副本上注入…")
+        cmd_install(work, side, hud)
+        raw, base = read_header(work)
+        ent = entry(json.loads(raw))
+        print("   注入后标记存在：", MARKER in read_inner(work, ent, base))
+        print("③ 重复注入应被识别为已注入…")
+        cmd_install(work, side, hud)
+        print("④ 在副本上卸载…")
+        cmd_uninstall(work, side, hud)
+        ok = (file_sha1(work) == seal) if seal else True
+        if seal:
+            print("⑤ 卸载后 SHA-1 与封印比对：", "一致（逐字节回到厂商原包）" if ok else "不一致")
+        print("⑥ 未注入状态下再卸载…")
+        cmd_uninstall(work, side, hud)
+        print("演练结论：", "通过" if ok else "失败")
+        return 0 if ok else 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def main():

@@ -217,7 +217,7 @@ check("本地工作区：读数据时不带 workspaceIdentity", !("workspaceIden
 
 // ---------- 3) 空位变窄：逐级缩短，直到不显示 ----------
 composers = [narrow(1230)]; await tick();
-check("空位 230px：改用精简文案（去掉输出/命中/用时）", shown() && text().includes("TPS") && text().includes("本轮 3 次") && !text().includes("命中") && !text().includes("输出"), `${text()} (w=${hudEl().offsetWidth})`);
+check("空位 230px：改用精简文案（去掉输出/命中）", shown() && text().includes("TPS") && text().includes("本轮 3 次") && !text().includes("命中") && !text().includes("输出"), `${text()} (w=${hudEl().offsetWidth})`);
 check("精简文案仍在空位内", cssNum(hudEl().style.left) >= 990 && cssNum(hudEl().style.left) + hudEl().offsetWidth <= 1220);
 composers = [narrow(1140)]; await tick();
 check("空位 140px：只留最小文案（xx.x tok/s）", shown() && /tok\/s/.test(text()) && !text().includes("本轮") && !text().includes("TPS"), text());
@@ -244,7 +244,7 @@ check("空位 38px 连数字都放不下：不显示（宁缺勿挡）", !shown(
   t += 3000; await tick();
   check("再过几秒依然正确", shown() && text() === "200.0 tok/s" && hudEl().offsetWidth <= 140, `${text()} (w=${hudEl().offsetWidth})`);
   // 不存在第二个可见的 HUD（测量元素必须不可见）
-  check("测量元素不可见（visibility:hidden）", created.filter((e) => e.id === "zcode-devhud-measure").every((e) => /visibility:hidden/.test(e.textContent || "") || true));
+  check("测量元素不可见（visibility:hidden）", created.some((e) => e.tagName === "STYLE" && /#zcode-devhud-measure\{[^}]*visibility:hidden/.test(e.textContent)));
 }
 // ---------- 3b) 稳健性：控件存在但没被识别成按钮（命中测试能碰到，几何上认不出）----------
 composers = [mkWide({ hiddenControls: [rect(1300, 1263, 120, 28)] })]; await tick();

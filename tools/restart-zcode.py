@@ -38,4 +38,5 @@ while time.time() < deadline and zcode_running():
     time.sleep(1)
 time.sleep(3)                        # 再留 3 秒收尾
 
-subprocess.run(["open", "-a", "/Applications/ZCode.app"], capture_output=True)
+app = next((p for p in ("/Applications/ZCode.app", os.path.expanduser("~/Applications/ZCode.app")) if os.path.exists(p)), "ZCode")
+subprocess.run(["open", "-a", app], capture_output=True)

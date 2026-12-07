@@ -23,7 +23,7 @@
   const TICK_MS = 1000;                     // 与官方面板一致，每秒拉一次
   const RPC_TIMEOUT_MS = 2500;
   const STALE_INFLIGHT_MS = 10 * 60 * 1000;  // 悬而未决的“请求开始”超过此时长视为事件丢失
-  const HIDE_AFTER_FAILS = 3;                // 连续失败这么多次先隐藏，之后仍继续重试
+  const HIDE_AFTER_FAILS = 3;                // 连续失败达到此次数后切为占位，期间保留上一次数据防闪断
   const CLUSTER_GAP_MS = 2 * 60 * 1000;      // 兜底分组：相邻请求间隔超过它视为不同轮
   const GAP_MARGIN = 10;                     // 与两侧按钮组保持的间距
   const DRAFT_SESSION = "draft";             // “新建任务”页的输入框：会话还没创建，无数据可取
@@ -322,7 +322,8 @@
       // 页面一有变化（打开设置页、切换会话、弹出覆盖层）就尽快复核“还该不该显示”
       observer = new MutationObserver((muts) => {
         for (const m of muts) {
-          if (root && (m.target === root || (root.contains && root.contains(m.target)))) continue; // 忽略 HUD 自己的改动
+          if ((root && (m.target === root || (root.contains && root.contains(m.target))))
+            || (measure && (m.target === measure || (measure.contains && measure.contains(m.target))))) continue; // 忽略 HUD 自己的改动
           scheduleRecheck();
           return;
         }
@@ -390,7 +391,10 @@
     let html = null;
     for (const v of variants) {
       let w = widthCache.get(v);
-      if (w === undefined) { measure.innerHTML = v; w = measure.offsetWidth; widthCache.set(v, w); }
+      if (w === undefined) {
+        if (widthCache.size >= 400) widthCache.clear();
+        measure.innerHTML = v; w = measure.offsetWidth; widthCache.set(v, w);
+      }
       lastTrace.widths[TAGS(v)] = w;
       if (w <= avail) { html = v; break; }
     }
@@ -451,7 +455,7 @@
       : [full, join([status])];
     if (!place(variants)) return;
     root.title = [TOOLTIP_SOURCE,
-      "TPS = 输出 token ÷（请求耗时 − 首输出延迟），本轮各请求按输出 token 加权",
+      "TPS = 输出 token ÷（请求耗时 − 首输出延迟），本轮按总输出 ÷ 总生成耗时计算",
       restored ? "应用重启前最后一轮的数据" : "",
       t.ttftMs != null ? "本轮首个请求的首输出延迟 " + fmtDur(t.ttftMs) : "",
       t.recentTps && t.recentTps.length > 1 ? "最近几次 TPS：" + t.recentTps.map(fmtTps).join("，") : "",
@@ -507,7 +511,7 @@
     } catch (e) {
       if (disposed || c !== ctx) return;
       lastError = String((e && e.message) || e).slice(0, 160);
-      // 取不到数据（如会话运行时还没就绪）：先隐藏几次以容忍瞬时错误，之后改显示“待命”占位而不整条消失；不自毁
+      // 取不到数据（如会话运行时还没就绪）：前几次保留上一次画面防闪断，连续失败达标后改为占位；不自毁
       if (++fails >= HIDE_AFTER_FAILS) {
         build();
         c.phase = readPhase(c.composer);
